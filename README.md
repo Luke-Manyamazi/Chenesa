@@ -6,12 +6,15 @@ Chenesa is a SaaS application that uses AI-assisted processing to help users cle
 
 ## Highlights
 
-- Connects supported Gmail, Outlook, Yahoo, iCloud, AOL, Zoho, and IMAP accounts
-- AI-assisted email cleanup workflows
-- Secure account and provider configuration
-- Scheduled background processing
-- Subscription-oriented product model with free and paid plans
-- Separate frontend and backend deployments
+- Connects **Gmail**, **Outlook / Hotmail / Microsoft 365** (Microsoft Graph), and **Yahoo, iCloud, AOL, Zoho and company mail** over IMAP
+- Rules-first cleanup with optional AI Smart Cleanup; nothing is ever permanently deleted — junk goes to Trash or Archive, and every run can be undone
+- Storage analyser, keep rules, cleaning history
+- Automatic cleaning every 6 hours (Pro and Business)
+- Teams of 5 on Business, with per-member usage
+- USD plans — Free (1,000 emails/month), Pro $5, Business $15 — paid via **Paynow** in Zimbabwe (EcoCash, OneMoney, cards) or **PayFast** in South Africa (card, Instant EFT)
+- Encrypted mailbox credentials, signed OAuth state, locked-down row-level security
+
+See **[DEPLOY.md](DEPLOY.md)** for a step-by-step launch guide.
 
 ## Architecture
 

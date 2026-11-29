@@ -5,14 +5,15 @@ import {
   ArrowRight, BarChart3, Star, HardDrive,
 } from 'lucide-react'
 import Logo from '@/components/ui/Logo'
+import { PLANS, PLAN_FEATURES, type PlanKey } from '@/lib/plans'
 
 // ── Data ─────────────────────────────────────────────────────────────────────
 
 const deleteCards = [
   { icon: Ban,       label: 'Spam & Phishing',        desc: 'Scams, fake invoices, lottery emails — gone instantly.',                color: 'text-red-400',    bg: 'bg-red-500/10    border-red-500/20'    },
-  { icon: Megaphone, label: 'Marketing & Newsletters', desc: 'Promotions, sales, "we miss you" emails — permanently removed.',       color: 'text-orange-400', bg: 'bg-orange-500/10 border-orange-500/20' },
+  { icon: Megaphone, label: 'Marketing & Newsletters', desc: 'Promotions, sales, "we miss you" emails — archived or moved to Trash.',       color: 'text-orange-400', bg: 'bg-orange-500/10 border-orange-500/20' },
   { icon: Users,     label: 'Social Notifications',   desc: 'Facebook, LinkedIn, Twitter digests — cleared away automatically.',    color: 'text-blue-400',   bg: 'bg-blue-500/10   border-blue-500/20'   },
-  { icon: Clock,     label: 'Old Read Emails',         desc: 'Emails you\'ve already read and no longer need — safely archived.',   color: 'text-slate-400',  bg: 'bg-slate-500/10  border-slate-500/20'  },
+  { icon: Clock,     label: 'Old Read Emails',         desc: 'Emails you\'ve already read and no longer need — moved to Trash, undo any time.',   color: 'text-slate-400',  bg: 'bg-slate-500/10  border-slate-500/20'  },
 ]
 
 const keepItems = [
@@ -29,14 +30,14 @@ const keepItems = [
 const steps = [
   {
     n: '01', icon: Mail,
-    title: 'Connect your Gmail',
-    desc: 'Sign in with Google OAuth in under 2 minutes. We only request the permissions needed to read and clean your inbox.',
+    title: 'Connect your mailbox',
+    desc: 'Gmail, Outlook, Microsoft 365, Yahoo, iCloud and more — connected in under 2 minutes. We only ask for what we need to clean.',
     color: 'from-blue-950/60 border-blue-500/20 text-blue-400',
   },
   {
     n: '02', icon: HardDrive,
     title: 'Analyse your storage',
-    desc: 'Chenesa scans up to 1,000 emails and shows you exactly what is eating your Gmail storage — by category and sender.',
+    desc: 'Chenesa scans up to 1,000 emails and shows you exactly what is eating your storage — by category and sender.',
     color: 'from-primary-950/60 border-primary-500/20 text-primary-400',
   },
   {
@@ -47,36 +48,32 @@ const steps = [
   },
 ]
 
-const comingSoon = [
-  { name: 'Outlook', icon: '📘' },
+const providers = [
+  { name: 'Gmail', icon: '📧' },
+  { name: 'Outlook & Hotmail', icon: '📘' },
+  { name: 'Microsoft 365', icon: '🏢' },
   { name: 'Yahoo Mail', icon: '💜' },
   { name: 'iCloud Mail', icon: '☁️' },
-  { name: 'AOL Mail', icon: '🔵' },
+  { name: 'AOL · Zoho · company mail', icon: '✉️' },
 ]
 
-const plans = [
-  {
-    name: 'Free', price: 'R0', highlight: false,
-    badge: 'bg-slate-700/60 text-slate-300 border-slate-600/40',
-    accent: 'text-slate-300',
-    features: ['1 free cleanup run', '100 emails per run', '1 Gmail account', 'Rules-based cleanup', 'Storage analyser', 'Cleaning history'],
-    cta: 'Start free', href: '/signup', ctaStyle: 'border border-border hover:border-primary-500/60 text-slate-300 hover:text-white',
-  },
-  {
-    name: 'Pro', price: 'R99', period: '/mo', highlight: true,
-    badge: 'bg-primary-500/10 text-primary-400 border-primary-500/20',
-    accent: 'text-primary-400',
-    features: ['Unlimited cleanup runs', '2,000 emails per run', '5 Gmail accounts', 'AI Smart Cleanup (Claude)', 'Auto-scheduler (6h)', 'Storage analyser', 'Full history & reasoning', 'Keep rules'],
-    cta: 'Coming soon', href: '/signup', ctaStyle: 'border border-border text-slate-500 cursor-not-allowed',
-  },
-  {
-    name: 'Business', price: 'R299', period: '/mo', highlight: false,
-    badge: 'bg-amber-500/10 text-amber-400 border-amber-500/20',
-    accent: 'text-amber-400',
-    features: ['Everything in Pro', '5,000 emails per run', 'Team accounts', 'Scheduled cleanups', 'Admin dashboard', 'Priority support'],
-    cta: 'Coming soon', href: '/signup', ctaStyle: 'border border-border text-slate-500 cursor-not-allowed',
-  },
-]
+const PLAN_STYLE: Record<PlanKey, { highlight: boolean; badge: string; accent: string }> = {
+  free:     { highlight: false, badge: 'bg-slate-700/60 text-slate-300 border-slate-600/40', accent: 'text-slate-300' },
+  pro:      { highlight: true,  badge: 'bg-primary-500/10 text-primary-400 border-primary-500/20', accent: 'text-primary-400' },
+  business: { highlight: false, badge: 'bg-amber-500/10 text-amber-400 border-amber-500/20', accent: 'text-amber-400' },
+}
+
+const plans = (['free', 'pro', 'business'] as PlanKey[]).map(k => ({
+  key: k,
+  name: PLANS[k].name,
+  price: `$${PLANS[k].usdMonthly}`,
+  period: k === 'free' ? '' : '/mo',
+  ...PLAN_STYLE[k],
+  features: PLAN_FEATURES[k],
+  cta: k === 'free' ? 'Start free' : `Get ${PLANS[k].name}`,
+  href: k === 'free' ? '/signup' : '/signup?next=/upgrade',
+  ctaStyle: 'border border-border hover:border-primary-500/60 text-slate-300 hover:text-white',
+}))
 
 // ── Page ─────────────────────────────────────────────────────────────────────
 
@@ -97,7 +94,7 @@ export default function LandingPage() {
         <div className="inline-flex items-center gap-2 rounded-full border border-primary-700/50
           bg-primary-900/30 px-4 py-1.5 text-sm text-primary-300 mb-8">
           <Star size={12} className="fill-primary-400 text-primary-400" />
-          Gmail Storage Recovery — free to start
+          Inbox cleanup for Gmail, Outlook & more — free to start
         </div>
 
         {/* Headline */}
@@ -105,13 +102,13 @@ export default function LandingPage() {
           Reclaim your{' '}
           <span className="bg-gradient-to-r from-primary-400 via-violet-400 to-primary-300
             bg-clip-text text-transparent">
-            Gmail storage.
+            inbox.
           </span>
         </h1>
 
         <p className="mx-auto max-w-2xl text-lg sm:text-xl text-slate-400 leading-relaxed mb-10">
-          Chenesa scans your Gmail inbox, shows you exactly what is eating your storage,
-          then automatically removes spam, marketing emails, and old clutter.
+          Chenesa scans your inbox, shows you what is eating your storage, then moves spam,
+          marketing emails and old clutter out of the way — safely, with one-click undo.
           Your important emails are always protected.
         </p>
 
@@ -292,7 +289,7 @@ export default function LandingPage() {
         <div className="text-center mb-12">
           <p className="text-xs font-bold uppercase tracking-widest text-primary-500 mb-3">Pricing</p>
           <h2 className="text-3xl sm:text-4xl font-bold text-white mb-3">Simple, honest pricing</h2>
-          <p className="text-slate-400">Start free. Upgrade when you&apos;re ready. Prices in ZAR.</p>
+          <p className="text-slate-400">Start free. Upgrade when you&apos;re ready. Prices in USD — pay with EcoCash, OneMoney, card or Instant EFT.</p>
         </div>
         <div className="grid gap-5 sm:grid-cols-3">
           {plans.map(plan => (
@@ -340,20 +337,17 @@ export default function LandingPage() {
       <section className="border-t border-border bg-surface/20 py-16">
         <div className="mx-auto max-w-6xl px-4">
           <div className="text-center mb-8">
-            <p className="text-xs font-bold uppercase tracking-widest text-slate-600 mb-3">On the roadmap</p>
-            <h2 className="text-2xl font-bold text-white mb-2">Gmail now. More coming soon.</h2>
-            <p className="text-sm text-slate-500">We&apos;re focused on doing Gmail exceptionally well first.</p>
+            <p className="text-xs font-bold uppercase tracking-widest text-slate-600 mb-3">Works with</p>
+            <h2 className="text-2xl font-bold text-white mb-2">Your mailbox, whoever hosts it.</h2>
+            <p className="text-sm text-slate-500">Personal and company email, including Microsoft 365.</p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-4">
-            {comingSoon.map(({ name, icon }) => (
+            {providers.map(({ name, icon }) => (
               <div key={name}
-                className="flex items-center gap-3 rounded-2xl border border-dashed border-slate-700/60
-                  bg-slate-900/30 px-5 py-3 text-slate-500">
-                <span className="text-xl grayscale opacity-50">{icon}</span>
+                className="flex items-center gap-3 rounded-2xl border border-slate-700/60
+                  bg-slate-900/30 px-5 py-3 text-slate-300">
+                <span className="text-xl">{icon}</span>
                 <span className="text-sm font-medium">{name}</span>
-                <span className="text-xs bg-slate-800 text-slate-600 px-2 py-0.5 rounded-full border border-slate-700/40">
-                  Soon
-                </span>
               </div>
             ))}
           </div>
@@ -368,10 +362,10 @@ export default function LandingPage() {
             <BarChart3 size={14} /> Scan your inbox in under 60 seconds
           </div>
           <h2 className="text-3xl sm:text-4xl font-bold text-white mb-4">
-            Ready to recover your Gmail storage?
+            Ready to clean your inbox?
           </h2>
           <p className="text-slate-400 mb-10 text-lg">
-            1 free cleanup run. No credit card. Takes 2 minutes to connect.
+            1,000 emails free every month. No card needed. Takes 2 minutes to connect.
           </p>
           <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
             <Link href="/signup"

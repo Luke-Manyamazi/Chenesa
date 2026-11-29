@@ -1,0 +1,24 @@
+name: Chenesa scheduler
+
+# Every hour: auto-clean mailboxes that are due (each at most every 6 hours),
+# re-check pending Paynow payments, and expire ended subscriptions.
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch: {}
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Call /internal/tick
+        env:
+          BACKEND_URL: ${{ secrets.CHENESA_BACKEND_URL }}
+          SCHEDULER_SECRET: ${{ secrets.CHENESA_SCHEDULER_SECRET }}
+        run: |
+          if [ -z "$BACKEND_URL" ] || [ -z "$SCHEDULER_SECRET" ]; then
+            echo "Set CHENESA_BACKEND_URL and CHENESA_SCHEDULER_SECRET repository secrets."; exit 0
+          fi
+          curl --fail-with-body -sS -X POST "$BACKEND_URL/internal/tick" \
+            -H "X-Scheduler-Secret: $SCHEDULER_SECRET" --max-time 120

@@ -1,6 +1,7 @@
 'use client'
 import { useState, useEffect } from 'react'
-import { Plus, Trash2, Shield, XCircle, BookMarked, SlidersHorizontal } from 'lucide-react'
+import { Plus, Trash2, Shield, XCircle, BookMarked, SlidersHorizontal, Timer, AlertTriangle } from 'lucide-react'
+import { createClient } from '@/lib/supabase/client'
 import { api } from '@/lib/api'
 import Button from '@/components/ui/Button'
 import Input from '@/components/ui/Input'
@@ -27,7 +28,7 @@ const EXAMPLES = [
 ]
 
 const OLD_READ_OPTIONS = [
-  { days: 30,  label: 'Aggressive',   desc: '1 month — deletes read emails quickly', color: 'text-red-400'    },
+  { days: 30,  label: 'Aggressive',   desc: '1 month — clears read emails quickly', color: 'text-red-400'    },
   { days: 90,  label: 'Moderate',     desc: '3 months — balanced approach',          color: 'text-yellow-400' },
   { days: 180, label: 'Conservative', desc: '6 months — recommended default',        color: 'text-blue-400'   },
   { days: 365, label: 'Cautious',     desc: '1 year — only very old emails',         color: 'text-green-400'  },
@@ -42,6 +43,11 @@ export default function SettingsPage() {
   const [error,        setError]        = useState('')
   const [oldReadDays,  setOldReadDays]  = useState(180)
   const [savingPrefs,  setSavingPrefs]  = useState(false)
+  const [autoOn,       setAutoOn]       = useState(false)
+  const [autoMode,     setAutoMode]     = useState('safe')
+  const [canAuto,      setCanAuto]      = useState(false)
+  const [canAI,        setCanAI]        = useState(false)
+  const [deleting,     setDeleting]     = useState(false)
 
   const load = async () => {
     setLoading(true)
@@ -49,6 +55,10 @@ export default function SettingsPage() {
       const [rulesData, prefs] = await Promise.all([api.getKeepRules(), api.getProfilePrefs()])
       setRules(rulesData)
       setOldReadDays(prefs.old_read_days ?? 180)
+      setAutoOn(!!prefs.auto_clean_enabled)
+      setAutoMode(prefs.auto_clean_mode ?? 'safe')
+      setCanAuto(!!prefs.entitlements?.auto_clean)
+      setCanAI(!!prefs.entitlements?.allow_ai)
     } catch {}
     setLoading(false)
   }
@@ -87,6 +97,25 @@ export default function SettingsPage() {
     setSavingPrefs(false)
   }
 
+  const saveAuto = async (enabled: boolean, mode: string) => {
+    setError('')
+    try {
+      await api.updateProfilePrefs({ auto_clean_enabled: enabled, auto_clean_mode: mode })
+      setAutoOn(enabled); setAutoMode(mode)
+    } catch (err: any) { setError(err.message) }
+  }
+
+  const deleteAccount = async () => {
+    const typed = prompt('This deletes your Chenesa account, connected mailboxes and history. Your emails are not touched. Type DELETE to confirm.')
+    if (typed !== 'DELETE') return
+    setDeleting(true)
+    try {
+      await api.deleteMyAccount()
+      await createClient().auth.signOut()
+      window.location.href = '/'
+    } catch (err: any) { setError(err.message); setDeleting(false) }
+  }
+
   return (
     <div className="w-full max-w-3xl space-y-8">
 
@@ -94,6 +123,40 @@ export default function SettingsPage() {
       <div>
         <h1 className="text-2xl font-bold text-white tracking-tight">Settings</h1>
         <p className="text-slate-400 mt-1">Control how Chenesa handles your emails.</p>
+      </div>
+
+      {/* Automatic cleaning */}
+      <div className="rounded-2xl border border-border bg-surface p-6 space-y-4">
+        <div className="flex items-start justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-primary-500/10 border border-primary-500/20 flex items-center justify-center">
+              <Timer size={16} className="text-primary-400" />
+            </div>
+            <div>
+              <h2 className="font-semibold text-white">Automatic cleaning</h2>
+              <p className="text-xs text-slate-500 mt-0.5">Chenesa cleans every connected mailbox about every 6 hours.</p>
+            </div>
+          </div>
+          {canAuto ? (
+            <button onClick={() => saveAuto(!autoOn, autoMode)}
+              className={`relative w-11 h-6 rounded-full transition-colors ${autoOn ? 'bg-primary-500' : 'bg-slate-700'}`}
+              aria-label="Toggle automatic cleaning">
+              <span className={`absolute top-0.5 w-5 h-5 rounded-full bg-white transition-all ${autoOn ? 'left-[22px]' : 'left-0.5'}`} />
+            </button>
+          ) : (
+            <a href="/upgrade" className="text-xs text-primary-400 whitespace-nowrap">Pro &amp; Business →</a>
+          )}
+        </div>
+        {canAuto && autoOn && (
+          <div className="flex flex-wrap gap-2">
+            {[['safe', 'Safe — archive newsletters'], ['aggressive', 'Thorough — move junk to Trash'], ...(canAI ? [['smart', 'Smart AI']] : [])].map(([k, label]) => (
+              <button key={k} onClick={() => saveAuto(true, k)}
+                className={`px-3 py-1.5 rounded-lg text-xs border ${autoMode === k ? 'border-primary-500 text-white bg-primary-950/30' : 'border-border text-slate-400'}`}>
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Cleaning aggressiveness */}
@@ -105,7 +168,7 @@ export default function SettingsPage() {
           <div>
             <h2 className="font-semibold text-white">Cleaning aggressiveness</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Read emails older than this threshold are <span className="text-red-400 font-medium">auto-deleted</span> without AI review.
+              In Thorough and Smart modes, read emails older than this are <span className="text-red-400 font-medium">moved to Trash</span> (you can undo).
             </p>
           </div>
         </div>
@@ -267,6 +330,19 @@ export default function SettingsPage() {
           <li className="flex gap-3"><span className="text-primary-400 font-bold flex-shrink-0">3.</span> Remaining emails go through the usual AI pipeline</li>
           <li className="flex gap-3"><span className="text-primary-400 font-bold flex-shrink-0">4.</span> Rules override AI — even an old read email with a matching keyword is safe</li>
         </ol>
+      </div>
+
+      {/* Danger zone */}
+      <div className="rounded-2xl border border-red-900/40 bg-red-950/10 p-6 space-y-3">
+        <h3 className="font-semibold text-red-300 flex items-center gap-2"><AlertTriangle size={16} /> Delete my account</h3>
+        <p className="text-sm text-slate-400">
+          Removes your Chenesa account, the access we hold to your mailboxes, your cleaning history and billing records,
+          and stops any automatic renewal. Your emails stay exactly where they are.
+        </p>
+        <button onClick={deleteAccount} disabled={deleting}
+          className="px-4 py-2 rounded-xl bg-red-600/20 border border-red-800 text-red-300 text-sm hover:bg-red-600/30 disabled:opacity-50">
+          {deleting ? 'Deleting…' : 'Delete my account and data'}
+        </button>
       </div>
 
     </div>

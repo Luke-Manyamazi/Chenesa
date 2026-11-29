@@ -23,10 +23,12 @@ export default function SignupPage() {
     setError('')
     setInfo('')
     const supabase = createClient()
+    const nextParam = new URLSearchParams(location.search).get('next') ?? ''
+    const next = nextParam.startsWith('/') && !nextParam.startsWith('//') ? nextParam : '/dashboard'
     const { data, error } = await supabase.auth.signUp({
       email,
       password,
-      options: { emailRedirectTo: `${location.origin}/api/auth/callback` },
+      options: { emailRedirectTo: `${location.origin}/api/auth/callback?next=${encodeURIComponent(next)}` },
     })
     if (error) {
       setError(error.message)
@@ -34,7 +36,7 @@ export default function SignupPage() {
     } else if (data.session) {
       // Email confirmation is OFF — session returned immediately
       router.refresh()
-      router.push('/dashboard')
+      router.push(next)
     } else {
       // Email confirmation is ON — tell user to check email
       setInfo('Account created! Check your email and click the confirmation link, then sign in.')

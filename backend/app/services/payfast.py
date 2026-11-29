@@ -1,24 +1,21 @@
 """
-PayFast payment gateway utilities.
+PayFast (South Africa) — recurring monthly subscriptions charged in ZAR.
+Accepts local and international Visa/Mastercard, Instant EFT and more.
 Docs: https://developers.payfast.co.za/docs
 """
 import hashlib
 import urllib.parse
 from collections import OrderedDict
 
-PAYFAST_PROCESS_URL         = "https://www.payfast.co.za/eng/process"
-PAYFAST_SANDBOX_PROCESS_URL = "https://sandbox.payfast.co.za/eng/process"
-PAYFAST_VALIDATE_URL        = "https://www.payfast.co.za/eng/query/validate"
-PAYFAST_SANDBOX_VALIDATE_URL= "https://sandbox.payfast.co.za/eng/query/validate"
-PAYFAST_API_BASE            = "https://api.payfast.co.za"
+PAYFAST_PROCESS_URL          = "https://www.payfast.co.za/eng/process"
+PAYFAST_SANDBOX_PROCESS_URL  = "https://sandbox.payfast.co.za/eng/process"
+PAYFAST_VALIDATE_URL         = "https://www.payfast.co.za/eng/query/validate"
+PAYFAST_SANDBOX_VALIDATE_URL = "https://sandbox.payfast.co.za/eng/query/validate"
+PAYFAST_API_BASE             = "https://api.payfast.co.za"
 
-PLAN_AMOUNTS: dict[str, str] = {
-    "pro":      "99.00",
-    "business": "299.00",
-}
+def zar_price(plan: str, settings) -> float:
+    return {"pro": settings.payfast_pro_zar, "business": settings.payfast_business_zar}[plan]
 
-
-# ── Signature ─────────────────────────────────────────────────────────────────
 
 def generate_signature(data: dict, passphrase: str = "") -> str:
     """MD5 signature over ordered key=urlencode(value) pairs."""
@@ -32,95 +29,77 @@ def generate_signature(data: dict, passphrase: str = "") -> str:
     return hashlib.md5(param_string.encode()).hexdigest()
 
 
-# ── Checkout ──────────────────────────────────────────────────────────────────
-
 def build_checkout(
-    user_id:      str,
-    email:        str,
-    plan:         str,
+    payment_id: str,
+    user_id: str,
+    email: str,
+    plan: str,
+    amount: float,
     frontend_url: str,
-    backend_url:  str,
-    merchant_id:  str,
+    backend_url: str,
+    merchant_id: str,
     merchant_key: str,
-    passphrase:   str = "",
-    sandbox:      bool = True,
+    passphrase: str = "",
+    sandbox: bool = True,
 ) -> dict:
-    """Return PayFast form action + fields for a subscription checkout."""
-    amount       = PLAN_AMOUNTS[plan]
-    item_name    = f"Chenesa {plan.title()} Plan"
-    m_payment_id = f"{user_id}:{plan}"
-
+    """Return the PayFast form action + signed fields for a monthly subscription."""
+    amt = f"{amount:.2f}"
     fields = OrderedDict([
         ("merchant_id",       merchant_id),
         ("merchant_key",      merchant_key),
-        ("return_url",        f"{frontend_url}/billing/success"),
+        ("return_url",        f"{frontend_url}/billing/success?payment={payment_id}"),
         ("cancel_url",        f"{frontend_url}/billing/cancel"),
-        ("notify_url",        f"{backend_url}/billing/itn"),
+        ("notify_url",        f"{backend_url}/billing/payfast/itn"),
         ("email_address",     email),
-        ("m_payment_id",      m_payment_id),
-        ("amount",            amount),
-        ("item_name",         item_name),
+        ("m_payment_id",      payment_id),
+        ("amount",            amt),
+        ("item_name",         f"Chenesa {plan.title()} (monthly)"),
+        ("custom_str1",       user_id),
+        ("custom_str2",       plan),
         ("subscription_type", "1"),
-        ("recurring_amount",  amount),
-        ("frequency",         "3"),
-        ("cycles",            "0"),
+        ("recurring_amount",  amt),
+        ("frequency",         "3"),   # monthly
+        ("cycles",            "0"),   # until cancelled
     ])
-
     fields["signature"] = generate_signature(dict(fields), passphrase)
-
     return {
         "action": PAYFAST_SANDBOX_PROCESS_URL if sandbox else PAYFAST_PROCESS_URL,
         "fields": dict(fields),
     }
 
 
-# ── ITN validation ────────────────────────────────────────────────────────────
-
-async def validate_itn(post_data: dict, passphrase: str = "", sandbox: bool = True) -> bool:
-    """Validate PayFast ITN: check signature, then ping PayFast validate endpoint."""
-    import httpx
-
-    # 1. Signature check
+def signature_valid(post_data: dict, passphrase: str = "") -> bool:
     data_no_sig = {k: v for k, v in post_data.items() if k != "signature"}
-    expected = generate_signature(data_no_sig, passphrase)
-    if post_data.get("signature") != expected:
-        return False
+    return post_data.get("signature") == generate_signature(data_no_sig, passphrase)
 
-    # 2. Server-side validation ping
-    validate_url = PAYFAST_SANDBOX_VALIDATE_URL if sandbox else PAYFAST_VALIDATE_URL
+
+async def server_confirms(post_data: dict, sandbox: bool = True) -> bool:
+    """Ask PayFast to confirm the ITN came from them."""
+    import httpx
+    data_no_sig = {k: v for k, v in post_data.items() if k != "signature"}
+    url = PAYFAST_SANDBOX_VALIDATE_URL if sandbox else PAYFAST_VALIDATE_URL
     try:
         async with httpx.AsyncClient(timeout=10) as client:
-            resp = await client.post(
-                validate_url,
-                data=data_no_sig,
-                headers={"Content-Type": "application/x-www-form-urlencoded"},
-            )
+            resp = await client.post(url, data=data_no_sig)
         return resp.text.strip() == "VALID"
     except Exception:
         return False
 
 
-# ── Subscription API ──────────────────────────────────────────────────────────
-
 def _api_signature_headers(merchant_id: str, passphrase: str = "") -> dict:
     from datetime import datetime, timezone
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+00:00")
-    header_data = OrderedDict([
-        ("merchant-id", merchant_id),
-        ("version",     "v1"),
-        ("timestamp",   ts),
-    ])
-    sig = generate_signature(dict(header_data), passphrase)
+    header_data = OrderedDict([("merchant-id", merchant_id), ("version", "v1"), ("timestamp", ts)])
+    # API signatures sort keys alphabetically and include the passphrase as a field
+    to_sign = dict(header_data)
+    if passphrase:
+        to_sign["passphrase"] = passphrase
+    ordered = OrderedDict(sorted(to_sign.items()))
+    sig = generate_signature(ordered)
     return {"merchant-id": merchant_id, "version": "v1", "timestamp": ts, "signature": sig}
 
 
-async def cancel_subscription(
-    token:       str,
-    merchant_id: str,
-    passphrase:  str = "",
-    sandbox:     bool = True,
-) -> bool:
-    """Cancel a PayFast recurring subscription by token."""
+async def cancel_subscription(token: str, merchant_id: str, passphrase: str = "", sandbox: bool = True) -> bool:
     import httpx
     url = f"{PAYFAST_API_BASE}/subscriptions/{token}/cancel"
     params = {"testing": "true"} if sandbox else {}

@@ -1,6 +1,9 @@
 """
 Admin-only endpoints. All routes require is_admin = TRUE in the caller's profile.
 """
+from datetime import datetime, timedelta, timezone
+from typing import Optional
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from ..dependencies import get_admin_user
@@ -8,7 +11,7 @@ from ..db.supabase import get_supabase
 
 router = APIRouter()
 
-VALID_PLANS = {"free", "basic", "pro", "business"}
+VALID_PLANS = {"free", "pro", "business"}
 
 
 # ── Overview stats ────────────────────────────────────────────────────────────
@@ -34,7 +37,19 @@ async def admin_overview(_: str = Depends(get_admin_user)):
         p = row.get("subscription_plan", "free")
         plan_counts[p] = plan_counts.get(p, 0) + 1
 
+    paid = supabase.table("payments").select("amount, currency, paid_at").eq("status", "paid").execute()
+    revenue: dict[str, float] = {}
+    revenue_month: dict[str, float] = {}
+    month_start = datetime.now(timezone.utc).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    for r in (paid.data or []):
+        cur = r.get("currency") or "USD"
+        revenue[cur] = round(revenue.get(cur, 0) + float(r.get("amount") or 0), 2)
+        if (r.get("paid_at") or "") >= month_start.isoformat():
+            revenue_month[cur] = round(revenue_month.get(cur, 0) + float(r.get("amount") or 0), 2)
+
     return {
+        "revenue_total":     revenue,
+        "revenue_this_month": revenue_month,
         "total_users":       users_res.count    or 0,
         "total_runs":        runs_res.count      or 0,
         "total_accounts":    accounts_res.count  or 0,
@@ -53,7 +68,7 @@ async def admin_users(_: str = Depends(get_admin_user)):
     supabase = get_supabase()
 
     profiles = supabase.table("profiles") \
-        .select("id, email, subscription_plan, free_runs_used, free_runs_limit, is_admin, created_at") \
+        .select("id, email, subscription_plan, subscription_end, subscription_provider, is_admin, created_at") \
         .order("created_at", desc=True) \
         .execute()
 
@@ -88,6 +103,7 @@ async def admin_users(_: str = Depends(get_admin_user)):
 
 class PlanUpdate(BaseModel):
     plan: str
+    days: Optional[int] = None   # comped access length; None = no end date
 
 
 @router.patch("/users/{user_id}/plan")
@@ -100,8 +116,13 @@ async def set_user_plan(
         raise HTTPException(status_code=400, detail=f"Invalid plan. Must be one of: {sorted(VALID_PLANS)}")
 
     supabase = get_supabase()
+    end = (datetime.now(timezone.utc) + timedelta(days=body.days)).isoformat() if body.days else None
     supabase.table("profiles") \
-        .update({"subscription_plan": body.plan}) \
+        .update({
+            "subscription_plan": body.plan,
+            "subscription_provider": None if body.plan == "free" else "manual",
+            "subscription_end": end,
+        }) \
         .eq("id", user_id) \
         .execute()
 

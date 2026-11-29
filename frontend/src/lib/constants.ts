@@ -1,8 +1,4 @@
-export const PLANS = {
-  free:  { maxRuns: 3,        maxEmails: 50,   maxAccounts: 1, price: 0  },
-  basic: { maxRuns: Infinity, maxEmails: 500,  maxAccounts: 2, price: 7  },
-  pro:   { maxRuns: Infinity, maxEmails: null, maxAccounts: 4, price: 15 },
-} as const
+export { PLANS } from './plans'
 
 export const CATEGORY_LABELS: Record<string, string> = {
   SPAM:      '🚫 Spam',
@@ -24,6 +20,7 @@ export const CATEGORY_COLORS: Record<string, string> = {
 
 export const PROVIDER_NAMES: Record<string, string> = {
   gmail:   'Gmail',
+  microsoft: 'Microsoft',
   imap:    'Email',
   outlook: 'Outlook',
   yahoo:   'Yahoo',
@@ -37,6 +34,7 @@ export const PROVIDER_ICONS: Record<string, string> = {
   'outlook.com':'📨',
   'hotmail.com':'📨',
   'live.com':   '📨',
+  'msn.com':    '📨',
   'yahoo.com':  '📮',
   'icloud.com': '🍎',
   'me.com':     '🍎',
