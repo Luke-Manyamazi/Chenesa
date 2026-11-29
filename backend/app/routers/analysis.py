@@ -32,8 +32,6 @@ async def trigger_analysis(
     )
     if not acc.data:
         raise HTTPException(status_code=404, detail="Account not found")
-    if acc.data["type"] != "gmail":
-        raise HTTPException(status_code=400, detail="Only Gmail accounts can be analysed")
 
     # Supersede any in-progress analysis for this account
     supabase.table("inbox_analyses").update(

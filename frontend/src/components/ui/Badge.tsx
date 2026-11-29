@@ -1,6 +1,5 @@
 const styles: Record<string, string> = {
   free:      'bg-slate-500/20 text-slate-400',
-  basic:     'bg-blue-500/20 text-blue-400',
   pro:       'bg-primary-500/20 text-primary-400',
   SPAM:      'bg-red-500/20 text-red-400',
   MARKETING: 'bg-orange-500/20 text-orange-400',

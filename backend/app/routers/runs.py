@@ -1,19 +1,16 @@
 import asyncio
-import json
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from ..dependencies import get_current_user
 from ..db.supabase import get_supabase
 from ..services.cleaning_service import run_for_account
-from ..services.encryption import decrypt
+from ..services.mailbox import build_mailbox
+from ..plans import get_entitlements
 from ..models.requests import TriggerRunRequest
 from ..models.responses import RunOut, RunDetailOut
 
 router = APIRouter()
-
-PLAN_FREE_RUN_LIMIT = 3
-CLAUDE_PLANS = {"pro", "business"}
 
 
 @router.post("")
@@ -23,73 +20,53 @@ async def trigger_run(
     user_id: str = Depends(get_current_user),
 ):
     supabase = get_supabase()
-
     cleanup_mode = body.cleanup_mode if body.cleanup_mode in ("safe", "aggressive", "smart") else "aggressive"
 
-    # Verify account ownership
     acc = (
-        supabase.table("email_accounts")
-        .select("id, email, type")
-        .eq("id", body.account_id)
-        .eq("user_id", user_id)
-        .single()
-        .execute()
+        supabase.table("email_accounts").select("id, email, type, enabled")
+        .eq("id", body.account_id).eq("user_id", user_id).single().execute()
     )
     if not acc.data:
-        raise HTTPException(status_code=404, detail="Account not found")
+        raise HTTPException(status_code=404, detail="Mailbox not found")
 
-    # Gmail-only in this version
-    if acc.data.get("type") != "gmail":
-        raise HTTPException(
-            status_code=400,
-            detail="Only Gmail accounts are supported in this version. More providers coming soon.",
-        )
-
-    # Fetch profile for plan checks
-    profile = (
-        supabase.table("profiles")
-        .select("subscription_plan, free_runs_used, free_runs_limit")
-        .eq("id", user_id)
-        .single()
-        .execute()
-    )
-    p = profile.data or {}
-    plan = p.get("subscription_plan", "free")
-
-    # Smart Cleanup requires Pro or Business plan
-    if cleanup_mode == "smart" and plan not in CLAUDE_PLANS:
+    ent = get_entitlements(supabase, user_id)
+    if cleanup_mode == "smart" and not ent.plan.allow_ai:
+        raise HTTPException(status_code=403, detail="AI Smart Cleanup is on the Pro and Business plans.")
+    if ent.emails_remaining <= 0:
         raise HTTPException(
             status_code=403,
-            detail="Smart Cleanup requires a Pro plan. Upgrade to unlock AI-powered analysis.",
+            detail=f"You've used your {ent.plan.monthly_emails:,} emails for this month. "
+                   "Upgrade for a bigger allowance.",
         )
+    running = (
+        supabase.table("cleaning_runs").select("id").eq("account_id", body.account_id)
+        .eq("status", "running")
+        .gte("started_at", (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat())
+        .execute()
+    )
+    if running.data:
+        raise HTTPException(status_code=409, detail="A cleanup is already running for this mailbox.")
 
-    # Free plan run limit check
-    if plan == "free":
-        used = p.get("free_runs_used", 0) or 0
-        limit = p.get("free_runs_limit", PLAN_FREE_RUN_LIMIT) or PLAN_FREE_RUN_LIMIT
-        if used >= limit:
-            raise HTTPException(
-                status_code=403,
-                detail=f"You've used all {limit} free cleans. Upgrade to continue.",
-            )
+    run_id = create_run(supabase, user_id, body.account_id, cleanup_mode, "manual")
+    background_tasks.add_task(run_for_account, user_id, body.account_id, run_id, cleanup_mode)
+    return {"run_id": run_id, "status": "running"}
 
-    # Create run record
+
+def create_run(supabase, user_id: str, account_id: str, mode: str, trigger: str) -> str:
     run_id = str(uuid.uuid4())
     supabase.table("cleaning_runs").insert({
         "id": run_id,
         "user_id": user_id,
-        "account_id": body.account_id,
+        "account_id": account_id,
         "started_at": datetime.now(timezone.utc).isoformat(),
         "status": "running",
         "emails_fetched": 0,
         "emails_deleted": 0,
         "emails_kept": 0,
-        "cleanup_mode": cleanup_mode,
+        "cleanup_mode": mode,
+        "trigger": trigger,
     }).execute()
-
-    background_tasks.add_task(run_for_account, user_id, body.account_id, run_id, cleanup_mode)
-
-    return {"run_id": run_id, "status": "running"}
+    return run_id
 
 
 @router.get("", response_model=list[RunOut])
@@ -107,6 +84,7 @@ async def list_runs(user_id: str = Depends(get_current_user)):
     for r in (rows.data or []):
         result.append(RunOut(
             id=r["id"],
+            trigger=r.get("trigger") or "manual",
             account_id=r["account_id"],
             account_email=(r.get("email_accounts") or {}).get("email"),
             started_at=r["started_at"],
@@ -157,81 +135,46 @@ async def get_run(run_id: str, user_id: str = Depends(get_current_user)):
 
 @router.post("/{run_id}/undo")
 async def undo_run(run_id: str, user_id: str = Depends(get_current_user)):
-    """Restore emails from a completed run back to inbox / un-archive them."""
+    """Move every email from a run back to the inbox."""
     supabase = get_supabase()
-
     run = (
-        supabase.table("cleaning_runs")
-        .select("*, email_accounts(*)")
-        .eq("id", run_id)
-        .eq("user_id", user_id)
-        .single()
-        .execute()
+        supabase.table("cleaning_runs").select("*, email_accounts(*)")
+        .eq("id", run_id).eq("user_id", user_id).single().execute()
     )
     if not run.data:
         raise HTTPException(status_code=404, detail="Run not found")
     if run.data["status"] != "completed":
         raise HTTPException(status_code=400, detail="Only completed runs can be undone")
+    acc = run.data.get("email_accounts")
+    if not acc:
+        raise HTTPException(status_code=400, detail="This mailbox has been removed")
 
     items = (
-        supabase.table("deleted_emails")
-        .select("email_id, action")
-        .eq("run_id", run_id)
-        .execute()
-    )
-    if not (items.data):
-        raise HTTPException(status_code=400, detail="No email log found for this run — cannot undo")
+        supabase.table("deleted_emails").select("id, email_id, action")
+        .eq("run_id", run_id).is_("restored_at", "null").execute()
+    ).data or []
+    if not items:
+        raise HTTPException(status_code=400, detail="Nothing left to undo for this run")
 
-    # Rebuild Gmail credentials
-    acc = run.data["email_accounts"]
-    decrypted = decrypt(acc["encrypted_token"])
-    token_data = json.loads(decrypted)
+    mb = build_mailbox(acc, supabase)
 
-    import google.oauth2.credentials
-    from googleapiclient.discovery import build
-    from src.utils.rate_limiter import RateLimiter
-    from src.accounts.gmail import GmailAccount
-
-    creds = google.oauth2.credentials.Credentials(
-        token=token_data["token"],
-        refresh_token=token_data.get("refresh_token"),
-        token_uri=token_data.get("token_uri", "https://oauth2.googleapis.com/token"),
-        client_id=token_data.get("client_id"),
-        client_secret=token_data.get("client_secret"),
-    )
-    rate_limiter = RateLimiter(gmail_rps=10, anthropic_rpm=1)
-    email_account = GmailAccount(
-        account_name=acc["email"],
-        email_address=acc["email"],
-        token_file="",
-        credentials_file="",
-        rate_limiter=rate_limiter,
-    )
-
-    def _patched_auth():
-        email_account._service = build("gmail", "v1", credentials=creds)
-
-    email_account.authenticate = _patched_auth  # type: ignore
-
-    snapshot = items.data  # capture for thread
-
-    def _do_undo() -> dict:
-        email_account.authenticate()
-        restored = 0
-        errors = 0
-        for item in snapshot:
-            if item["action"] == "trashed":
-                if email_account.untrash_email(item["email_id"]):
-                    restored += 1
-                else:
-                    errors += 1
-            elif item["action"] == "archived":
-                if email_account.restore_to_inbox(item["email_id"]):
-                    restored += 1
-                else:
-                    errors += 1
-        email_account.close()
+    def _do() -> dict:
+        mb.connect()
+        restored = errors = 0
+        try:
+            for action in ("trashed", "archived"):
+                refs = [i["email_id"] for i in items if i["action"] == action and i.get("email_id")]
+                if refs:
+                    r, e = mb.restore(refs, action)
+                    restored += r
+                    errors += e
+        finally:
+            mb.close()
         return {"restored": restored, "errors": errors}
 
-    result = await asyncio.to_thread(_do_undo)
+    result = await asyncio.to_thread(_do)
+    if result["restored"]:
+        supabase.table("deleted_emails").update(
+            {"restored_at": datetime.now(timezone.utc).isoformat()}
+        ).eq("run_id", run_id).execute()
     return result

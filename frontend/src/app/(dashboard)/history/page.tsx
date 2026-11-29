@@ -206,7 +206,7 @@ export default function HistoryPage() {
                           </tbody>
                         </table>
                         <p className="px-5 py-2.5 text-[10px] text-slate-700 border-t border-border/40">
-                          Emails moved to Trash are recoverable in Gmail for 30 days.
+                          Emails moved to Trash stay recoverable until your provider empties Trash (usually 30 days).
                         </p>
                       </div>
                     )}

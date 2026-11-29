@@ -1,234 +1,266 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import {
-  Zap, Shield, Mail, CheckCircle, ArrowLeft,
-  Loader2, AlertCircle, Crown, Building2,
+  ArrowLeft, AlertCircle, Building2, CheckCircle, Crown, CreditCard, Loader2, Smartphone,
 } from 'lucide-react'
 import { api } from '@/lib/api'
+import { PLANS, PLAN_FEATURES, type PlanKey } from '@/lib/plans'
 
-// ── Plan definitions ──────────────────────────────────────────────────────────
+type Provider = {
+  key: 'payfast' | 'paynow'; label: string; currency: 'USD' | 'ZAR'; recurring: boolean
+  periods: ('monthly' | 'annual')[]; methods: ('ecocash' | 'onemoney' | 'card')[]
+  prices: Record<string, Record<string, number>>
+}
+type Region = 'ZW' | 'ZA'
+type Method = 'ecocash' | 'onemoney' | 'card'
 
-const PLANS = [
-  {
-    key: 'pro',
-    name: 'Pro',
-    price: 'R99',
-    period: '/month',
-    color: 'border-primary-500/40 from-primary-950/30',
-    accent: 'text-primary-400',
-    badge: 'bg-primary-500/10 text-primary-400 border-primary-500/20',
-    btnClass: 'bg-gradient-to-r from-primary-600 to-primary-500 hover:opacity-90 text-white shadow-lg shadow-primary-900/30',
-    highlight: true,
-    icon: Crown,
-    features: [
-      '2,000 emails per run',
-      '5 connected accounts',
-      'Unlimited cleans',
-      'Smart AI classification',
-      'Keep rules',
-      'Priority support',
-    ],
-  },
-  {
-    key: 'business',
-    name: 'Business',
-    price: 'R299',
-    period: '/month',
-    color: 'border-amber-500/30 from-amber-950/20',
-    accent: 'text-amber-400',
-    badge: 'bg-amber-500/10 text-amber-400 border-amber-500/20',
-    btnClass: 'bg-gradient-to-r from-amber-600 to-amber-500 hover:opacity-90 text-white shadow-lg shadow-amber-900/30',
-    highlight: false,
-    icon: Building2,
-    features: [
-      'Unlimited emails per run',
-      'Unlimited accounts',
-      'Unlimited cleans',
-      'Smart AI classification',
-      'Keep rules',
-      'Team management',
-      'Priority support',
-    ],
-  },
-]
+const METHOD_LABEL: Record<Method, string> = {
+  ecocash: 'EcoCash', onemoney: 'OneMoney', card: 'Visa / Mastercard (incl. virtual cards)',
+}
 
-// ── Page ──────────────────────────────────────────────────────────────────────
+function money(amount: number, currency: string) {
+  return currency === 'ZAR' ? `R${amount.toFixed(0)}` : `$${amount % 1 ? amount.toFixed(2) : amount}`
+}
+
+function submitPayFastForm(action: string, fields: Record<string, string>) {
+  const form = document.createElement('form')
+  form.method = 'POST'
+  form.action = action
+  Object.entries(fields).forEach(([k, v]) => {
+    const input = document.createElement('input')
+    input.type = 'hidden'; input.name = k; input.value = v
+    form.appendChild(input)
+  })
+  document.body.appendChild(form)
+  form.submit()
+}
 
 export default function UpgradePage() {
-  const [currentPlan,  setCurrentPlan]  = useState<string>('free')
-  const [subscribing,  setSubscribing]  = useState<string | null>(null)
-  const [cancelling,   setCancelling]   = useState(false)
-  const [error,        setError]        = useState<string | null>(null)
-  const [loading,      setLoading]      = useState(true)
+  const router = useRouter()
+  const [providers, setProviders] = useState<Provider[]>([])
+  const [current, setCurrent]     = useState<{ plan: string; end?: string; autoRenews: boolean; provider?: string }>({ plan: 'free', autoRenews: false })
+  const [region, setRegion]       = useState<Region>('ZW')
+  const [plan, setPlan]           = useState<PlanKey>('pro')
+  const [period, setPeriod]       = useState<'monthly' | 'annual'>('monthly')
+  const [method, setMethod]       = useState<Method>('ecocash')
+  const [phone, setPhone]         = useState('')
+  const [busy, setBusy]           = useState(false)
+  const [waiting, setWaiting]     = useState<{ id: string; instructions: string } | null>(null)
+  const [error, setError]         = useState<string | null>(null)
+  const [loading, setLoading]     = useState(true)
+  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
   useEffect(() => {
-    api.getProfilePrefs()
-      .then(d => setCurrentPlan(d.subscription_plan ?? 'free'))
-      .catch(() => {})
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''
+    const guess: Region = tz === 'Africa/Johannesburg' ? 'ZA' : 'ZW'
+    setRegion(guess)
+    Promise.all([api.billingOptions(guess), api.getSubscription()])
+      .then(([opts, sub]) => {
+        setProviders(opts.providers ?? [])
+        setCurrent({ plan: sub.plan, end: sub.subscription_end, autoRenews: sub.auto_renews, provider: sub.provider })
+      })
+      .catch(e => setError(e.message))
       .finally(() => setLoading(false))
+    return () => { if (pollRef.current) clearInterval(pollRef.current) }
   }, [])
 
-  const handleSubscribe = async (planKey: string) => {
-    setSubscribing(planKey); setError(null)
+  const provider = providers.find(p => p.key === (region === 'ZW' ? 'paynow' : 'payfast'))
+  const effectivePeriod = provider?.periods.includes(period) ? period : 'monthly'
+  const price = provider?.prices?.[plan]?.[effectivePeriod]
+
+  const startPolling = (id: string) => {
+    pollRef.current = setInterval(async () => {
+      try {
+        const s = await api.paymentStatus(id)
+        if (s.status === 'paid') {
+          clearInterval(pollRef.current!)
+          router.push(`/billing/success?payment=${id}`)
+        } else if (s.status === 'failed' || s.status === 'cancelled') {
+          clearInterval(pollRef.current!)
+          setWaiting(null)
+          setError('The payment was cancelled or declined. You can try again.')
+        }
+      } catch { /* keep polling */ }
+    }, 4000)
+  }
+
+  const pay = async () => {
+    if (!provider) return
+    setBusy(true); setError(null)
     try {
-      const { action, fields } = await api.checkoutBilling(planKey)
-      // Build and auto-submit a hidden form to PayFast
-      const form = document.createElement('form')
-      form.method = 'POST'
-      form.action = action
-      Object.entries(fields as Record<string, string>).forEach(([k, v]) => {
-        const input = document.createElement('input')
-        input.type = 'hidden'; input.name = k; input.value = v
-        form.appendChild(input)
+      const res = await api.checkoutBilling({
+        plan, provider: provider.key, period: effectivePeriod,
+        method: provider.key === 'payfast' ? 'card' : method,
+        phone: method === 'card' ? undefined : phone,
       })
-      document.body.appendChild(form)
-      form.submit()
+      if (res.kind === 'form') return submitPayFastForm(res.action, res.fields)
+      if (res.kind === 'redirect') { window.location.href = res.url; return }
+      setWaiting({ id: res.payment_id, instructions: res.instructions })
+      startPolling(res.payment_id)
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : 'Checkout failed')
-      setSubscribing(null)
+    } finally {
+      setBusy(false)
     }
   }
 
-  const handleCancel = async () => {
-    if (!confirm('Cancel your subscription? You will revert to the Free plan immediately.')) return
-    setCancelling(true); setError(null)
+  const cancel = async () => {
+    if (!confirm('Stop automatic renewal? You keep your plan until the end of the period you paid for.')) return
+    setBusy(true); setError(null)
     try {
       await api.cancelSubscription()
-      setCurrentPlan('free')
+      setCurrent(c => ({ ...c, autoRenews: false }))
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : 'Cancellation failed')
-    } finally {
-      setCancelling(false)
-    }
+    } finally { setBusy(false) }
   }
 
-  const isPaid = currentPlan === 'pro' || currentPlan === 'business'
+  if (loading) {
+    return <div className="flex justify-center py-24"><Loader2 className="animate-spin text-slate-500" /></div>
+  }
+
+  const isPaid = current.plan !== 'free'
+  const endDate = current.end ? new Date(current.end).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : null
 
   return (
-    <div className="w-full max-w-2xl space-y-8">
-
-      {/* Back */}
-      <Link href="/dashboard"
-        className="inline-flex items-center gap-2 text-sm text-slate-500 hover:text-slate-300 transition-colors">
+    <div className="w-full max-w-3xl space-y-8">
+      <Link href="/dashboard" className="inline-flex items-center gap-2 text-sm text-slate-500 hover:text-slate-300">
         <ArrowLeft size={14} /> Back to dashboard
       </Link>
 
-      {/* Header */}
-      <div className="text-center space-y-2">
-        <h1 className="text-3xl font-bold text-white tracking-tight">Upgrade Chenesa</h1>
-        <p className="text-slate-400">Paid monthly via PayFast · Cancel any time · Prices in ZAR</p>
+      <div className="space-y-2">
+        <h1 className="text-3xl font-bold text-white tracking-tight">Plans</h1>
+        <p className="text-slate-400">Prices in US dollars. Pay with EcoCash, OneMoney or card in Zimbabwe, or by card / Instant EFT in South Africa.</p>
       </div>
 
-      {/* Error */}
+      {isPaid && (
+        <div className="rounded-2xl border border-green-500/25 bg-green-950/20 p-5 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-sm">
+            <p className="text-green-300 font-semibold">You&apos;re on {PLANS[current.plan as PlanKey]?.name ?? current.plan}</p>
+            <p className="text-green-500/80">
+              {current.autoRenews ? `Renews automatically. Next charge around ${endDate}.`
+                : endDate ? `Paid until ${endDate}. Pay again any time to extend.` : 'No end date.'}
+            </p>
+          </div>
+          {current.autoRenews && (
+            <button onClick={cancel} disabled={busy} className="text-xs text-slate-400 hover:text-red-400 underline">
+              Stop automatic renewal
+            </button>
+          )}
+        </div>
+      )}
+
       {error && (
         <div className="flex items-center gap-2 rounded-xl border border-red-500/30 bg-red-950/20 px-4 py-3 text-sm text-red-400">
           <AlertCircle size={14} /> {error}
         </div>
       )}
 
-      {/* Plan cards */}
-      <div className="grid sm:grid-cols-2 gap-4">
-        {PLANS.map(plan => {
-          const isCurrentPlan = currentPlan === plan.key
-          const Icon = plan.icon
+      {/* Plans */}
+      <div className="grid gap-4 sm:grid-cols-2">
+        {(['pro', 'business'] as PlanKey[]).map(k => {
+          const p = PLANS[k]
+          const Icon = k === 'pro' ? Crown : Building2
+          const selected = plan === k
           return (
-            <div key={plan.key}
-              className={`relative rounded-2xl border bg-gradient-to-br ${plan.color} to-slate-900/50 p-6 space-y-5
-                ${plan.highlight ? 'ring-1 ring-primary-500/30' : ''}
-                ${isCurrentPlan ? 'ring-2 ring-green-500/40' : ''}`}>
-
-              {plan.highlight && !isCurrentPlan && (
-                <div className="absolute -top-3 left-1/2 -translate-x-1/2">
-                  <span className="px-3 py-1 rounded-full bg-primary-600 text-white text-xs font-bold shadow-lg shadow-primary-900/40">
-                    Most popular
-                  </span>
-                </div>
-              )}
-              {isCurrentPlan && (
-                <div className="absolute -top-3 left-1/2 -translate-x-1/2">
-                  <span className="px-3 py-1 rounded-full bg-green-600 text-white text-xs font-bold">
-                    Current plan
-                  </span>
-                </div>
-              )}
-
-              <div>
-                <div className="flex items-center gap-2">
-                  <Icon size={14} className={plan.accent} />
-                  <span className={`text-xs font-bold uppercase tracking-widest px-2 py-1 rounded-lg border ${plan.badge}`}>
-                    {plan.name}
-                  </span>
-                </div>
-                <div className="mt-3 flex items-baseline gap-1">
-                  <span className="text-3xl font-bold text-white">{plan.price}</span>
-                  <span className="text-slate-500 text-sm">{plan.period}</span>
-                </div>
+            <button key={k} onClick={() => setPlan(k)}
+              className={`text-left rounded-2xl border p-5 space-y-4 transition-all
+                ${selected ? 'border-primary-500 ring-2 ring-primary-500/30 bg-primary-950/20' : 'border-border bg-surface hover:border-slate-600'}`}>
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-2 text-white font-semibold"><Icon size={16} /> {p.name}</span>
+                {selected && <CheckCircle size={16} className="text-primary-400" />}
               </div>
-
-              <ul className="space-y-2">
-                {plan.features.map(f => (
+              <p><span className="text-3xl font-bold text-white">${p.usdMonthly}</span><span className="text-slate-500 text-sm">/month</span></p>
+              <ul className="space-y-1.5">
+                {PLAN_FEATURES[k].map(f => (
                   <li key={f} className="flex items-center gap-2 text-sm text-slate-300">
-                    <CheckCircle size={13} className={plan.accent} /> {f}
+                    <CheckCircle size={13} className="text-green-400 flex-shrink-0" /> {f}
                   </li>
                 ))}
               </ul>
-
-              {isCurrentPlan ? (
-                <button
-                  onClick={handleCancel}
-                  disabled={cancelling || loading}
-                  className="w-full py-2.5 rounded-xl border border-red-500/30 bg-red-950/20 text-red-400 text-sm font-semibold hover:bg-red-950/40 transition-colors disabled:opacity-40 flex items-center justify-center gap-2">
-                  {cancelling ? <><Loader2 size={13} className="animate-spin" /> Cancelling…</> : 'Cancel subscription'}
-                </button>
-              ) : (
-                <button
-                  onClick={() => handleSubscribe(plan.key)}
-                  disabled={!!subscribing || loading}
-                  className={`w-full py-2.5 rounded-xl text-sm font-semibold transition-opacity disabled:opacity-40 flex items-center justify-center gap-2 ${plan.btnClass}`}>
-                  {subscribing === plan.key
-                    ? <><Loader2 size={13} className="animate-spin" /> Redirecting to PayFast…</>
-                    : `Subscribe · ${plan.price}/mo`}
-                </button>
-              )}
-            </div>
+            </button>
           )
         })}
       </div>
 
-      {/* Current free plan info */}
-      {!isPaid && (
-        <div className="rounded-2xl border border-border bg-surface p-5 space-y-3">
-          <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-            <Zap size={14} className="text-slate-400" /> You&apos;re on the Free plan
-          </h3>
-          <div className="grid grid-cols-3 gap-3 text-center">
-            {[
-              { label: 'Emails/run', value: '100', icon: Mail },
-              { label: 'Accounts',   value: '1',   icon: Shield },
-              { label: 'Free cleans',value: '1',   icon: Zap },
-            ].map(({ label, value, icon: Icon }) => (
-              <div key={label} className="rounded-xl bg-slate-800/40 border border-slate-700/40 py-3">
-                <Icon size={14} className="text-slate-500 mx-auto mb-1" />
-                <p className="text-lg font-bold text-white">{value}</p>
-                <p className="text-[10px] text-slate-500">{label}</p>
-              </div>
+      {/* Checkout */}
+      <div className="rounded-2xl border border-border bg-surface p-6 space-y-5">
+        <div className="space-y-2">
+          <p className="text-sm font-semibold text-white">Where are you paying from?</p>
+          <div className="flex gap-2">
+            {([['ZW', '🇿🇼 Zimbabwe'], ['ZA', '🇿🇦 South Africa / other']] as [Region, string][]).map(([r, label]) => (
+              <button key={r} onClick={() => { setRegion(r); setWaiting(null) }}
+                className={`px-4 py-2 rounded-xl text-sm border ${region === r ? 'border-primary-500 text-white bg-primary-950/30' : 'border-border text-slate-400'}`}>
+                {label}
+              </button>
             ))}
           </div>
         </div>
-      )}
 
-      {/* Footer */}
-      <div className="pt-2 pb-4 text-center space-y-1">
-        <p className="text-[11px] text-slate-600">
-          Payments processed securely by <span className="text-slate-500 font-medium">PayFast</span> · South Africa
-        </p>
-        <p className="text-[11px] text-slate-600">
-          A <span className="text-slate-500 font-medium">Camluk Technologies</span> AI Solutions product
-        </p>
+        {!provider ? (
+          <p className="text-sm text-amber-400">Payments for this region are being set up. Please check back soon.</p>
+        ) : (
+          <>
+            {provider.periods.length > 1 && (
+              <div className="flex gap-2">
+                {provider.periods.map(per => (
+                  <button key={per} onClick={() => setPeriod(per)}
+                    className={`px-4 py-2 rounded-xl text-sm border ${effectivePeriod === per ? 'border-primary-500 text-white bg-primary-950/30' : 'border-border text-slate-400'}`}>
+                    {per === 'monthly' ? '1 month' : '12 months (2 months free)'}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {provider.key === 'paynow' && (
+              <div className="space-y-3">
+                <div className="flex flex-wrap gap-2">
+                  {provider.methods.map(m => (
+                    <button key={m} onClick={() => setMethod(m)}
+                      className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm border ${method === m ? 'border-primary-500 text-white bg-primary-950/30' : 'border-border text-slate-400'}`}>
+                      {m === 'card' ? <CreditCard size={14} /> : <Smartphone size={14} />} {METHOD_LABEL[m]}
+                    </button>
+                  ))}
+                </div>
+                {method !== 'card' && (
+                  <input value={phone} onChange={e => setPhone(e.target.value)} inputMode="tel"
+                    placeholder={method === 'ecocash' ? 'EcoCash number, e.g. 0771234567' : 'OneMoney number, e.g. 0711234567'}
+                    className="w-full rounded-xl bg-slate-900 border border-border px-4 py-2.5 text-sm text-white placeholder-slate-600" />
+                )}
+                <p className="text-xs text-slate-500">
+                  Paid through Paynow in USD. Each payment covers the period you choose; we&apos;ll remind you before it ends.
+                </p>
+              </div>
+            )}
+
+            {provider.key === 'payfast' && (
+              <p className="text-xs text-slate-500">
+                Paid securely through PayFast in rand ({money(provider.prices[plan].monthly, 'ZAR')} ≈ ${PLANS[plan].usdMonthly}).
+                Renews monthly; stop any time.
+              </p>
+            )}
+
+            {waiting ? (
+              <div className="rounded-xl border border-primary-500/30 bg-primary-950/20 p-4 text-sm text-primary-200 flex gap-3">
+                <Loader2 size={16} className="animate-spin flex-shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-semibold">Approve the payment on your phone</p>
+                  <p className="text-primary-300/80">{waiting.instructions}</p>
+                </div>
+              </div>
+            ) : (
+              <button onClick={pay} disabled={busy || (provider.key === 'paynow' && method !== 'card' && phone.length < 9)}
+                className="w-full flex items-center justify-center gap-2 py-3 rounded-xl bg-gradient-to-r from-primary-600 to-primary-500 text-white font-semibold disabled:opacity-50">
+                {busy ? <Loader2 size={16} className="animate-spin" /> : null}
+                Pay {price !== undefined ? money(price, provider.currency) : ''} for {PLANS[plan].name}
+              </button>
+            )}
+          </>
+        )}
       </div>
-
     </div>
   )
 }

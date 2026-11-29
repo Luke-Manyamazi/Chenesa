@@ -83,13 +83,13 @@ export default function AnalysisPage() {
   const [polling, setPolling] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  // Load Gmail accounts
+  // Load mailboxes (any provider)
   useEffect(() => {
     api.getAccounts()
       .then((data: Account[]) => {
-        const gmail = (data ?? []).filter((a: Account) => a.type === 'gmail')
-        setAccounts(gmail)
-        if (gmail.length > 0) setSelectedId(gmail[0].id)
+        const all = data ?? []
+        setAccounts(all)
+        if (all.length > 0) setSelectedId(all[0].id)
       })
       .catch(() => setError('Failed to load accounts'))
   }, [])
@@ -165,10 +165,10 @@ export default function AnalysisPage() {
 
   // Breakdown sorted: recoverable first, then other
   const breakdownEntries = isCompleted
-    ? Object.entries(analysis!.breakdown).sort(([a], [b]) => {
+    ? Object.entries(analysis!.breakdown).sort(([a, av], [b, bv]) => {
         const aRec = RECOVERABLE.has(a) ? 0 : 1
         const bRec = RECOVERABLE.has(b) ? 0 : 1
-        return aRec - bRec || b[1].size_bytes - a[1].size_bytes
+        return aRec - bRec || bv.size_bytes - av.size_bytes
       })
     : []
 
@@ -176,8 +176,8 @@ export default function AnalysisPage() {
     return (
       <div className="flex flex-col items-center justify-center h-full gap-4 text-center">
         <Inbox size={48} className="text-slate-600" />
-        <h2 className="text-lg font-semibold text-slate-300">No Gmail accounts connected</h2>
-        <p className="text-sm text-slate-500">Connect a Gmail account in Accounts to analyse your storage.</p>
+        <h2 className="text-lg font-semibold text-slate-300">No mailboxes connected</h2>
+        <p className="text-sm text-slate-500">Connect a mailbox to analyse your storage.</p>
         <a href="/accounts" className="text-sm text-primary-400 hover:underline flex items-center gap-1">
           Go to Accounts <ChevronRight size={14} />
         </a>
@@ -196,7 +196,7 @@ export default function AnalysisPage() {
             <h1 className="text-xl font-bold text-white">Storage Analyser</h1>
           </div>
           <p className="text-sm text-slate-400">
-            Scan your Gmail to see exactly what's eating your storage and how much you can recover.
+            Scan your inbox to see exactly what's eating your storage and how much you can recover.
           </p>
         </div>
 

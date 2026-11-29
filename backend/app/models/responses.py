@@ -10,6 +10,8 @@ class AccountOut(BaseModel):
     imap_host: Optional[str] = None
     imap_port: Optional[int] = None
     created_at: str
+    last_error: Optional[str] = None
+    last_auto_run_at: Optional[str] = None
 
 
 class DeletedEmailOut(BaseModel):
@@ -21,6 +23,7 @@ class DeletedEmailOut(BaseModel):
 
 class RunOut(BaseModel):
     id: str
+    trigger: str = "manual"
     account_id: str
     account_email: Optional[str] = None
     started_at: str

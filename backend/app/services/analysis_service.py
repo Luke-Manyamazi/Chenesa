@@ -1,26 +1,23 @@
 """
 Inbox Storage Analyzer — Phase 2.
 
-Fetches Gmail metadata, categorises emails using the rules engine and
+Fetches mailbox metadata (Gmail, Microsoft or IMAP), categorises emails using the rules engine and
 OLD_READ pre-classifier, then aggregates storage usage by category.
 
 No Claude / AI involved — pure rules-based analysis.
 """
 import asyncio
-import json
 import re
 from collections import defaultdict
 from datetime import datetime, timezone
 
 from loguru import logger
 
-from src.accounts.gmail import GmailAccount
 from src.classifier.rules_classifier import RulesClassifier
 from src.cleaner.email_cleaner import EmailCleaner
-from src.utils.rate_limiter import RateLimiter
 
 from ..db.supabase import get_supabase
-from ..services.encryption import decrypt
+from .mailbox import build_mailbox
 
 MAX_ANALYSIS_EMAILS = 1000  # Balance between accuracy and speed (~50s at 20 req/s)
 
@@ -50,9 +47,6 @@ async def run_analysis(user_id: str, account_id: str, analysis_id: str) -> None:
             raise ValueError(f"Account {account_id} not found")
         acc = acc_row.data
 
-        if acc["type"] != "gmail":
-            raise ValueError("Only Gmail accounts are supported for analysis")
-
         # ── 2. Fetch profile (OLD_READ threshold) + keep rules ────────────────
         profile_row = (
             supabase.table("profiles")
@@ -71,43 +65,19 @@ async def run_analysis(user_id: str, account_id: str, analysis_id: str) -> None:
         )
         keep_rules = [(r["keyword"], r["match_field"]) for r in (rules_row.data or [])]
 
-        # ── 3. Build Gmail account ────────────────────────────────────────────
-        rate_limiter = RateLimiter(gmail_rps=20, anthropic_rpm=1)
-        decrypted = decrypt(acc["encrypted_token"])
-        token_data = json.loads(decrypted)
-
-        import google.oauth2.credentials
-        creds = google.oauth2.credentials.Credentials(
-            token=token_data["token"],
-            refresh_token=token_data.get("refresh_token"),
-            token_uri=token_data.get("token_uri", "https://oauth2.googleapis.com/token"),
-            client_id=token_data.get("client_id"),
-            client_secret=token_data.get("client_secret"),
-        )
-        email_account = GmailAccount(
-            account_name=acc["email"],
-            email_address=acc["email"],
-            token_file="",
-            credentials_file="",
-            rate_limiter=rate_limiter,
-        )
-
-        def _patched_auth():
-            from googleapiclient.discovery import build
-            email_account._service = build("gmail", "v1", credentials=creds)
-            logger.info(f"[analysis:{acc['email']}] Gmail authenticated ✓")
-
-        email_account.authenticate = _patched_auth  # type: ignore
+        # ── 3. Build mailbox (Gmail, Microsoft or IMAP) ───────────────────────
+        mb = build_mailbox(acc, supabase)
 
         # ── 4. Run analysis pipeline in thread ───────────────────────────────
         def _run_sync() -> dict:
-            email_account.authenticate()
-
-            all_emails = email_account.fetch_emails(max_count=MAX_ANALYSIS_EMAILS)
+            mb.connect()
+            try:
+                all_emails = mb.fetch(MAX_ANALYSIS_EMAILS)
+            finally:
+                mb.close()
             total_emails = len(all_emails)
 
             if not all_emails:
-                email_account.close()
                 return {
                     "total_emails": 0,
                     "total_size_bytes": 0,
@@ -182,8 +152,6 @@ async def run_analysis(user_id: str, account_id: str, analysis_id: str) -> None:
                 key=lambda x: x["size_bytes"],
                 reverse=True,
             )[:10]
-
-            email_account.close()
 
             return {
                 "total_emails": total_emails,

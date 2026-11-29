@@ -7,6 +7,7 @@ import {
   BarChart3, Shield, Zap, HardDrive,
 } from 'lucide-react'
 import { getProviderIcon } from '@/lib/constants'
+import { PLANS, type Entitlements } from '@/lib/plans'
 
 function StatCard({ label, value, sub, color, icon: Icon, href }: {
   label: string; value: string; sub: string
@@ -42,9 +43,14 @@ export default async function DashboardPage() {
   const adminSupabase = createAdminClient()
 
   const [profileRes, accountsRes, runsRes, analysisRes] = await Promise.all([
-    adminSupabase.from('profiles')
-      .select('free_runs_used, free_runs_limit, subscription_plan')
-      .eq('id', user!.id).single(),
+    supabase.auth.getSession().then(async ({ data }) => {
+      try {
+        const res = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL}/settings/profile`, {
+          headers: { Authorization: `Bearer ${data.session?.access_token ?? ''}` }, cache: 'no-store',
+        })
+        return res.ok ? ((await res.json()).entitlements as Entitlements) : null
+      } catch { return null }
+    }),
     adminSupabase.from('email_accounts')
       .select('id, email, type, enabled')
       .eq('user_id', user!.id).eq('enabled', true),
@@ -61,14 +67,14 @@ export default async function DashboardPage() {
       .limit(1),
   ])
 
-  const profile    = profileRes.data
+  const ent        = profileRes
   const accounts   = accountsRes.data ?? []
   const runs       = runsRes.data ?? []
   const latestAnalysis = (analysisRes.data ?? [])[0] ?? null
 
-  const plan      = profile?.subscription_plan ?? 'free'
-  const runsUsed  = profile?.free_runs_used ?? 0
-  const runsLimit = profile?.free_runs_limit ?? 3
+  const plan       = ent?.plan ?? 'free'
+  const emailsUsed = ent?.emails_used ?? 0
+  const allowance  = ent?.monthly_emails ?? PLANS.free.monthlyEmails
 
   const completedRuns = runs.filter((r: any) => r.status === 'completed')
   const totalDeleted  = completedRuns.reduce((s: number, r: any) => s + (r.emails_deleted ?? 0), 0)
@@ -81,11 +87,10 @@ export default async function DashboardPage() {
 
   const planColors: Record<string, string> = {
     free:     'bg-slate-700/60 text-slate-300',
-    basic:    'bg-blue-500/15 text-blue-400',
     pro:      'bg-primary-500/15 text-primary-300',
     business: 'bg-amber-500/15 text-amber-400',
   }
-  const planLabel: Record<string, string> = { free: 'Free', basic: 'Basic', pro: 'Pro', business: 'Business' }
+  const planLabel: Record<string, string> = { free: 'Free', pro: 'Pro', business: 'Business' }
 
   return (
     <div className="w-full space-y-6">
@@ -110,7 +115,7 @@ export default async function DashboardPage() {
 
       {/* ── Stat cards ── */}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <StatCard label="Deleted"  value={totalDeleted.toLocaleString()} sub="emails removed"  color="red"    icon={Trash2}    href="/history"  />
+        <StatCard label="Cleaned"  value={totalDeleted.toLocaleString()} sub="emails moved out"  color="red"    icon={Trash2}    href="/history"  />
         <StatCard label="Runs"     value={String(totalRuns)}             sub="completed"        color="purple" icon={BarChart3} href="/history"  />
         <StatCard label="Accounts" value={String(accounts.length)}       sub="connected"        color="blue"   icon={Mail}      href="/accounts" />
         <StatCard label="Saved"    value={timeSaved}                     sub="estimated time"   color="green"  icon={Clock}     href="/history"  />
@@ -121,8 +126,8 @@ export default async function DashboardPage() {
         <div className="rounded-2xl border border-amber-700/40 bg-gradient-to-r from-amber-950/30 to-slate-900/80 p-5">
           <div className="flex items-center justify-between mb-3">
             <div>
-              <p className="text-sm font-semibold text-amber-300">Free trial</p>
-              <p className="text-xs text-amber-500/70 mt-0.5">{runsUsed} of {runsLimit} free cleans used</p>
+              <p className="text-sm font-semibold text-amber-300">Free plan</p>
+              <p className="text-xs text-amber-500/70 mt-0.5">{emailsUsed.toLocaleString()} of {allowance.toLocaleString()} free emails used this month</p>
             </div>
             <Link href="/upgrade"
               className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold transition-colors">
@@ -131,7 +136,7 @@ export default async function DashboardPage() {
           </div>
           <div className="h-1.5 rounded-full bg-amber-900/50">
             <div className="h-1.5 rounded-full bg-gradient-to-r from-amber-500 to-amber-300 transition-all duration-500"
-              style={{ width: `${Math.min((runsUsed / runsLimit) * 100, 100)}%` }} />
+              style={{ width: `${Math.min((emailsUsed / allowance) * 100, 100)}%` }} />
           </div>
         </div>
       )}
@@ -210,23 +215,17 @@ export default async function DashboardPage() {
             </div>
             <div className="space-y-1.5 text-xs text-slate-400">
               <div className="flex justify-between">
-                <span>Emails per run</span>
-                <span className="text-white font-medium">
-                  {plan === 'business' ? 'Unlimited' : plan === 'pro' ? '2,000' : plan === 'basic' ? '500' : '100'}
-                </span>
+                <span>Emails this month</span>
+                <span className="text-white font-medium">{emailsUsed.toLocaleString()} / {allowance.toLocaleString()}</span>
               </div>
               <div className="flex justify-between">
-                <span>Accounts</span>
-                <span className="text-white font-medium">
-                  {plan === 'business' ? 'Unlimited' : plan === 'pro' ? '5' : plan === 'basic' ? '2' : '1'}
-                </span>
+                <span>Mailboxes</span>
+                <span className="text-white font-medium">{ent?.max_accounts ?? 1}</span>
               </div>
-              {plan === 'free' && (
-                <div className="flex justify-between">
-                  <span>Free runs left</span>
-                  <span className="text-amber-400 font-medium">{Math.max(0, runsLimit - runsUsed)}</span>
-                </div>
-              )}
+              <div className="flex justify-between">
+                <span>Automatic cleaning</span>
+                <span className="text-white font-medium">{ent?.auto_clean ? 'Every 6 hours' : 'Pro & Business'}</span>
+              </div>
             </div>
           </div>
 

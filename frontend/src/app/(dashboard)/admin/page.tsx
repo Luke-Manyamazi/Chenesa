@@ -17,14 +17,16 @@ interface Overview {
   total_emails_deleted: number
   total_recoverable_bytes: number
   plan_breakdown: Record<string, number>
+  revenue_total?: Record<string, number>
+  revenue_this_month?: Record<string, number>
 }
 
 interface AdminUser {
   id: string
   email: string
   subscription_plan: string
-  free_runs_used: number
-  free_runs_limit: number
+  subscription_end: string | null
+  subscription_provider: string | null
   is_admin: boolean
   created_at: string
   total_runs: number
@@ -50,12 +52,11 @@ function fmtBytes(b: number) {
 
 const PLAN_STYLES: Record<string, string> = {
   free:     'bg-slate-700/60 text-slate-300 border-slate-600/40',
-  basic:    'bg-blue-500/10 text-blue-400 border-blue-500/20',
   pro:      'bg-primary-500/10 text-primary-400 border-primary-500/20',
   business: 'bg-amber-500/10 text-amber-400 border-amber-500/20',
 }
 
-const PLANS = ['free', 'basic', 'pro', 'business']
+const PLANS = ['free', 'pro', 'business']
 
 // ── Stat card ─────────────────────────────────────────────────────────────────
 
@@ -107,10 +108,18 @@ export default function AdminPage() {
   useEffect(() => { load() }, [load])
 
   const handlePlanChange = async (userId: string, plan: string) => {
+    let days: number | undefined
+    if (plan !== 'free') {
+      const answer = prompt(`Give ${plan} for how many days? Leave blank for no end date.`, '30')
+      if (answer === null) return
+      days = answer.trim() ? Math.max(1, parseInt(answer, 10) || 30) : undefined
+    }
     setUpdatingPlan(userId)
     try {
-      await api.adminSetPlan(userId, plan)
-      setUsers(prev => prev.map(u => u.id === userId ? { ...u, subscription_plan: plan } : u))
+      await api.adminSetPlan(userId, plan, days)
+      const end = days ? new Date(Date.now() + days * 864e5).toISOString() : null
+      setUsers(prev => prev.map(u => u.id === userId
+        ? { ...u, subscription_plan: plan, subscription_end: end, subscription_provider: plan === 'free' ? null : 'manual' } : u))
     } catch (e: unknown) {
       alert(e instanceof Error ? e.message : 'Plan update failed')
     } finally {
@@ -157,8 +166,9 @@ export default function AdminPage() {
             <StatCard label="Total Users"    value={fmt(overview.total_users)}          icon={Users}  color="border-blue-500/20 from-blue-950/30" />
             <StatCard label="Total Runs"     value={fmt(overview.total_runs)}           icon={Zap}    color="border-primary-500/20 from-primary-950/30" />
             <StatCard label="Emails Deleted" value={fmt(overview.total_emails_deleted)} icon={Trash2} color="border-red-500/20 from-red-950/30" />
-            <StatCard label="Waitlist"       value={fmt(overview.total_waitlist)}       icon={Mail}   color="border-amber-500/20 from-amber-950/30"
-              sub={`${fmt(overview.total_accounts)} accounts`} />
+            <StatCard label="Revenue (month)" icon={Mail} color="border-amber-500/20 from-amber-950/30"
+              value={Object.entries(overview.revenue_this_month ?? {}).map(([c, v]) => `${c === 'ZAR' ? 'R' : '$'}${fmt(v)}`).join(' + ') || '$0'}
+              sub={`All time: ${Object.entries(overview.revenue_total ?? {}).map(([c, v]) => `${c === 'ZAR' ? 'R' : '$'}${fmt(v)}`).join(' + ') || '$0'} · ${fmt(overview.total_accounts)} mailboxes`} />
           </div>
 
           {/* Plan breakdown */}
@@ -206,7 +216,7 @@ export default function AdminPage() {
                   <th className="px-4 py-3 text-left text-[10px] font-bold uppercase tracking-wider text-slate-500">Email</th>
                   <th className="px-4 py-3 text-left text-[10px] font-bold uppercase tracking-wider text-slate-500">Plan</th>
                   <th className="px-4 py-3 text-center text-[10px] font-bold uppercase tracking-wider text-slate-500">Runs</th>
-                  <th className="px-4 py-3 text-center text-[10px] font-bold uppercase tracking-wider text-slate-500">Free used</th>
+                  <th className="px-4 py-3 text-center text-[10px] font-bold uppercase tracking-wider text-slate-500">Paid until</th>
                   <th className="px-4 py-3 text-left text-[10px] font-bold uppercase tracking-wider text-slate-500">Last run</th>
                   <th className="px-4 py-3 text-left text-[10px] font-bold uppercase tracking-wider text-slate-500">Joined</th>
                   <th className="px-4 py-3 text-left text-[10px] font-bold uppercase tracking-wider text-slate-500">Change plan</th>
@@ -218,7 +228,7 @@ export default function AdminPage() {
                     <td className="px-4 py-3 text-slate-200 font-medium max-w-[200px] truncate">
                       <div className="flex items-center gap-1.5">
                         {u.email}
-                        {u.is_admin && <ShieldAlert size={11} className="text-red-400 flex-shrink-0" title="Admin" />}
+                        {u.is_admin && <span title="Admin"><ShieldAlert size={11} className="text-red-400 flex-shrink-0" /></span>}
                       </div>
                     </td>
                     <td className="px-4 py-3">
@@ -228,7 +238,8 @@ export default function AdminPage() {
                     </td>
                     <td className="px-4 py-3 text-center text-slate-300 tabular-nums">{u.total_runs}</td>
                     <td className="px-4 py-3 text-center text-slate-400 tabular-nums text-xs">
-                      {u.free_runs_used}/{u.free_runs_limit}
+                      {u.subscription_end ? new Date(u.subscription_end).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : '—'}
+                      {u.subscription_provider && <span className="block text-[10px] text-slate-600">{u.subscription_provider}</span>}
                     </td>
                     <td className="px-4 py-3 text-xs text-slate-500">
                       {u.last_run_at
