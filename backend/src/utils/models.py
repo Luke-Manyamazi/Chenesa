@@ -13,7 +13,7 @@ class EmailCategory(str, Enum):
     SOCIAL = "SOCIAL"
     OLD_READ = "OLD_READ"
     KEEP = "KEEP"
-    UNKNOWN = "UNKNOWN"  # Fallback if Claude response is malformed
+    UNKNOWN = "UNKNOWN"  # Fallback if LLM response is malformed
 
 
 DELETE_CATEGORIES = {
@@ -45,7 +45,7 @@ class ClassificationResult:
     email_id: str
     category: EmailCategory
     confidence: str                  # "high" | "medium" | "low"
-    reasoning: str                   # One-sentence explanation from Claude
+    reasoning: str                   # One-sentence explanation from Chenesa Smart Engine
     action_taken: str                # "deleted" | "kept" | "dry_run_would_delete" | "skipped_error"
 
 
